@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Cyber Suite Pro v2.0
-Advanced Security Toolkit for Kali Linux
+Cyber Suite Pro v3.0
+Advanced Security Toolkit for Linux, Windows, macOS
 Author: Sifuna Codex (SC)
 """
 
@@ -10,18 +10,46 @@ from tkinter import ttk, scrolledtext, filedialog, messagebox
 import subprocess
 import os
 import sys
+import platform
 import threading
 import time
 import tempfile
 import shutil
-import math
+import shutil
 from datetime import datetime
 
 
-SANDBOX_BASE = "/opt/cyber-suite-pro/sandbox"
 APP_NAME = "Cyber Suite Pro"
-APP_VERSION = "2.0"
+APP_VERSION = "3.0"
 APP_AUTHOR = "Sifuna Codex"
+SYSTEM = platform.system()
+
+# ==================== PLATFORM CONFIG ====================
+if SYSTEM == "Linux":
+    SANDBOX_BASE = "/opt/cyber-suite-pro/sandbox"
+    LOG_PATHS = [
+        '/var/log/auth.log', '/var/log/syslog', '/var/log/kern.log',
+        '/var/log/dpkg.log', '/var/log/apache2/access.log',
+        '/var/log/apache2/error.log', '/var/log/nginx/access.log',
+        '/var/log/nginx/error.log', '/var/log/wtmp', '/var/log/btmp',
+    ]
+elif SYSTEM == "Darwin":
+    SANDBOX_BASE = "/tmp/cyber-suite-pro/sandbox"
+    LOG_PATHS = [
+        '/var/log/system.log', '/var/log/kernel.log',
+        '/var/log/install.log', '/var/log/apache2/access_log',
+        '/var/log/apache2/error_log', '/var/log/nginx/access.log',
+        '/var/log/nginx/error.log',
+    ]
+else:
+    SANDBOX_BASE = os.path.join(tempfile.gettempdir(), "cyber-suite-pro", "sandbox")
+    LOG_PATHS = [
+        'C:\\Windows\\System32\\winevt\\Logs\\Security.evtx',
+        'C:\\Windows\\System32\\winevt\\Logs\\System.evtx',
+        'C:\\Windows\\System32\\winevt\\Logs\\Application.evtx',
+    ]
+
+os.makedirs(SANDBOX_BASE, exist_ok=True)
 
 # ==================== COLOR SCHEME ====================
 COLORS = {
@@ -30,232 +58,192 @@ COLORS = {
     'bg_card': '#1a2332',
     'bg_hover': '#1f2d42',
     'border': '#2a3a52',
-
     'green_dark': '#064e3b',
     'green': '#059669',
     'green_light': '#10b981',
     'green_glow': '#34d399',
-
     'blue_dark': '#1e3a5f',
     'blue': '#2563eb',
     'blue_light': '#3b82f6',
     'blue_glow': '#60a5fa',
-
     'red_dark': '#7f1d1d',
     'red': '#dc2626',
     'red_light': '#ef4444',
     'red_glow': '#f87171',
-
     'cyan': '#06b6d4',
     'cyan_glow': '#22d3ee',
-
     'yellow': '#f59e0b',
     'orange': '#f97316',
-
     'text': '#e2e8f0',
     'text_dim': '#94a3b8',
     'text_bright': '#f1f5f9',
 }
 
 
-def require_root(func):
-    def wrapper(self, *args, **kwargs):
-        if os.geteuid() != 0:
-            messagebox.showerror(
-                "Permission Denied",
-                "This action requires root privileges.\n\n"
-                "Please run with: sudo cyber-suite"
-            )
-            return
-        return func(self, *args, **kwargs)
-    return wrapper
+def get_platform_info():
+    """Return platform-specific info."""
+    if SYSTEM == "Linux":
+        return {
+            'name': 'Linux',
+            'logs': LOG_PATHS,
+            'process_cmd': ['ps', 'aux', '--no-headers'],
+            'kill_cmd': lambda pid: ['kill', '-9', str(pid)],
+            'find_suid_cmd': ['find', '/', '-perm', '-4000', '-type', 'f'],
+            'network_cmd': ['ss', '-tulpn'],
+            'network_established': ['ss', '-tupn'],
+            'lsof_pid': lambda pid: ['lsof', '-p', str(pid)],
+            'lsof_net': lambda pid: ['lsof', '-i', '-P', '-n', '-p', str(pid)],
+            'shell': '/bin/bash',
+        }
+    elif SYSTEM == "Darwin":
+        return {
+            'name': 'macOS',
+            'logs': LOG_PATHS,
+            'process_cmd': ['ps', 'aux'],
+            'kill_cmd': lambda pid: ['kill', '-9', str(pid)],
+            'find_suid_cmd': ['find', '/', '-perm', '-4000', '-type', 'f'],
+            'network_cmd': ['lsof', '-i', '-P', '-n', '-sTCP:LISTEN'],
+            'network_established': ['lsof', '-i', '-P', '-n', '-sTCP:ESTABLISHED'],
+            'lsof_pid': lambda pid: ['lsof', '-p', str(pid)],
+            'lsof_net': lambda pid: ['lsof', '-i', '-P', '-n', '-p', str(pid)],
+            'shell': '/bin/zsh',
+        }
+    else:
+        return {
+            'name': 'Windows',
+            'logs': LOG_PATHS,
+            'process_cmd': ['tasklist', '/FO', 'CSV'],
+            'kill_cmd': lambda pid: ['taskkill', '/F', '/PID', str(pid)],
+            'find_suid_cmd': None,
+            'network_cmd': ['netstat', '-an'],
+            'network_established': ['netstat', '-an'],
+            'lsof_pid': None,
+            'lsof_net': None,
+            'shell': 'cmd.exe',
+        }
+
+
+PLATFORM = get_platform_info()
 
 
 class AnimatedLogo(tk.Canvas):
-    """Custom canvas-animated shield logo with scanning effect."""
-
     def __init__(self, parent, size=200, **kwargs):
         super().__init__(parent, width=size, height=size,
                          bg=COLORS['bg_dark'], highlightthickness=0, **kwargs)
         self.size = size
-        self.center_x = size // 2
-        self.center_y = size // 2
+        self.cx = size // 2
+        self.cy = size // 2
         self.scan_angle = 0
-        self.pulse_radius = 0
-        self.pulse_alpha = 1.0
-        self.circuit_offset = 0
+        self.pulse_r = 0
+        self.pulse_a = 1.0
+        self.circ_off = 0
         self.scan_active = True
-        self.glow_intensity = 0
-        self.shield_points = self._calculate_shield()
-        self._start_animation()
+        self.glow = 0
+        self.shield = self._shield()
+        self._start()
 
-    def _calculate_shield(self):
-        cx, cy = self.center_x, self.center_y
+    def _shield(self):
+        cx, cy = self.cx, self.cy
         s = self.size * 0.35
-        return [
-            cx, cy - s,
-            cx + s * 0.8, cy - s * 0.5,
-            cx + s * 0.7, cy + s * 0.3,
-            cx, cy + s,
-            cx - s * 0.7, cy + s * 0.3,
-            cx - s * 0.8, cy - s * 0.5,
-        ]
+        return [cx, cy-s, cx+s*0.8, cy-s*0.5, cx+s*0.7, cy+s*0.3,
+                cx, cy+s, cx-s*0.7, cy+s*0.3, cx-s*0.8, cy-s*0.5]
 
-    def _start_animation(self):
-        self._animate_scan()
-        self._animate_pulse()
-        self._animate_circuit()
+    def _start(self):
+        self._scan()
+        self._pulse()
+        self._circuit()
 
-    def _animate_scan(self):
+    def _scan(self):
         if not self.scan_active:
             return
         self.scan_angle = (self.scan_angle + 3) % 360
-        self._draw_frame()
-        self.after(30, self._animate_scan)
+        self._draw()
+        self.after(30, self._scan)
 
-    def _animate_pulse(self):
-        self.pulse_radius = (self.pulse_radius + 0.8) % (self.size * 0.4)
-        self.pulse_alpha = max(0, 1 - (self.pulse_radius / (self.size * 0.4)))
-        self.after(50, self._animate_pulse)
+    def _pulse(self):
+        self.pulse_r = (self.pulse_r + 0.8) % (self.size * 0.4)
+        self.pulse_a = max(0, 1 - (self.pulse_r / (self.size * 0.4)))
+        self.after(50, self._pulse)
 
-    def _animate_circuit(self):
-        self.circuit_offset = (self.circuit_offset + 1) % 20
-        self.glow_intensity = abs(math.sin(time.time() * 2))
-        self.after(100, self._animate_circuit)
+    def _circuit(self):
+        self.circ_off = (self.circ_off + 1) % 20
+        self.glow = abs(math.sin(time.time() * 2))
+        self.after(100, self._circuit)
 
-    def _draw_frame(self):
+    def _draw(self):
         self.delete("all")
-        cx, cy = self.center_x, self.center_y
+        cx, cy = self.cx, self.cy
 
-        # Outer glow ring
         for i in range(3):
             r = self.size * 0.42 + i * 3
-            alpha = 0.3 - i * 0.1
-            color = self._blend_color(COLORS['bg_dark'], COLORS['cyan'], alpha)
-            self.create_oval(cx - r, cy - r, cx + r, cy + r,
-                             outline=color, width=1)
+            c = self._blend(COLORS['bg_dark'], COLORS['cyan'], 0.3 - i*0.1)
+            self.create_oval(cx-r, cy-r, cx+r, cy+r, outline=c, width=1)
 
-        # Scanning sweep
-        sweep_color = self._blend_color(COLORS['green_dark'], COLORS['green_glow'],
-                                        self.glow_intensity * 0.4)
-        angle_rad = math.radians(self.scan_angle)
-        sweep_len = self.size * 0.38
-        sx = cx + sweep_len * math.cos(angle_rad)
-        sy = cy + sweep_len * math.sin(angle_rad)
-        self.create_line(cx, cy, sx, sy,
-                         fill=COLORS['green_light'], width=2)
+        ar = math.radians(self.scan_angle)
+        sl = self.size * 0.38
+        sx = cx + sl * math.cos(ar)
+        sy = cy + sl * math.sin(ar)
+        self.create_line(cx, cy, sx, sy, fill=COLORS['green_light'], width=2)
 
-        # Scan arc
-        arc_color = self._blend_color(COLORS['green_dark'], COLORS['green'],
-                                      self.glow_intensity * 0.6)
-        self.create_arc(cx - sweep_len, cy - sweep_len,
-                        cx + sweep_len, cy + sweep_len,
-                        start=self.scan_angle - 30, extent=30,
-                        outline=arc_color, width=2, style='arc')
+        ac = self._blend(COLORS['green_dark'], COLORS['green'], self.glow*0.6)
+        self.create_arc(cx-sl, cy-sl, cx+sl, cy+sl,
+                        start=self.scan_angle-30, extent=30,
+                        outline=ac, width=2, style='arc')
 
-        # Pulse ring
-        if self.pulse_alpha > 0.05:
-            pr = self.size * 0.2 + self.pulse_radius
-            pulse_color = self._blend_color(COLORS['bg_dark'],
-                                            COLORS['green_glow'],
-                                            self.pulse_alpha * 0.3)
-            self.create_oval(cx - pr, cy - pr, cx + pr, cy + pr,
-                             outline=pulse_color, width=1)
+        if self.pulse_a > 0.05:
+            pr = self.size*0.2 + self.pulse_r
+            pc = self._blend(COLORS['bg_dark'], COLORS['green_glow'],
+                            self.pulse_a*0.3)
+            self.create_oval(cx-pr, cy-pr, cx+pr, cy+pr, outline=pc, width=1)
 
-        # Shield fill
-        self.create_polygon(self.shield_points,
-                           fill=COLORS['green_dark'],
-                           outline=COLORS['green'],
-                           width=2, smooth=False)
+        self.create_polygon(self.shield, fill=COLORS['green_dark'],
+                           outline=COLORS['green'], width=2, smooth=False)
 
-        # Shield inner glow
-        inner_scale = 0.7
-        inner_points = []
-        for i in range(0, len(self.shield_points), 2):
-            ix = cx + (self.shield_points[i] - cx) * inner_scale
-            iy = cy + (self.shield_points[i+1] - cy) * inner_scale
-            inner_points.extend([ix, iy])
-        self.create_polygon(inner_points,
-                           fill='', outline=COLORS['green_light'],
+        is_ = 0.7
+        ip = []
+        for i in range(0, len(self.shield), 2):
+            ip.extend([cx + (self.shield[i]-cx)*is_,
+                       cy + (self.shield[i+1]-cy)*is_])
+        self.create_polygon(ip, fill='', outline=COLORS['green_light'],
                            width=1, smooth=False)
 
-        # Keyhole
         kr = self.size * 0.06
-        self.create_oval(cx - kr, cy - kr * 0.5, cx + kr, cy + kr * 1.5,
-                         fill=COLORS['bg_dark'], outline=COLORS['green_glow'],
-                         width=1)
-        self.create_rectangle(cx - kr * 0.3, cy + kr * 1.2,
-                              cx + kr * 0.3, cy + kr * 2.5,
-                              fill=COLORS['bg_dark'], outline=COLORS['green_glow'],
-                              width=1)
+        self.create_oval(cx-kr, cy-kr*0.5, cx+kr, cy+kr*1.5,
+                         fill=COLORS['bg_dark'], outline=COLORS['green_glow'], width=1)
+        self.create_rectangle(cx-kr*0.3, cy+kr*1.2, cx+kr*0.3, cy+kr*2.5,
+                             fill=COLORS['bg_dark'], outline=COLORS['green_glow'], width=1)
 
-        # Circuit lines
-        self._draw_circuit_lines()
+        bs = self.size * 0.08
+        bc = COLORS['green_light']
+        self.create_line(5, 5, 5+bs, 5, fill=bc, width=2)
+        self.create_line(5, 5, 5, 5+bs, fill=bc, width=2)
+        self.create_line(self.size-5, 5, self.size-5-bs, 5, fill=bc, width=2)
+        self.create_line(self.size-5, 5, self.size-5, 5+bs, fill=bc, width=2)
+        self.create_line(5, self.size-5, 5+bs, self.size-5, fill=bc, width=2)
+        self.create_line(5, self.size-5, 5, self.size-5-bs, fill=bc, width=2)
+        self.create_line(self.size-5, self.size-5, self.size-5-bs, self.size-5, fill=bc, width=2)
+        self.create_line(self.size-5, self.size-5, self.size-5, self.size-5-bs, fill=bc, width=2)
 
-        # Corner brackets
-        bracket_size = self.size * 0.08
-        bracket_color = COLORS['green_light']
-        # Top-left
-        self.create_line(5, 5, 5 + bracket_size, 5, fill=bracket_color, width=2)
-        self.create_line(5, 5, 5, 5 + bracket_size, fill=bracket_color, width=2)
-        # Top-right
-        self.create_line(self.size - 5, 5, self.size - 5 - bracket_size, 5,
-                         fill=bracket_color, width=2)
-        self.create_line(self.size - 5, 5, self.size - 5, 5 + bracket_size,
-                         fill=bracket_color, width=2)
-        # Bottom-left
-        self.create_line(5, self.size - 5, 5 + bracket_size, self.size - 5,
-                         fill=bracket_color, width=2)
-        self.create_line(5, self.size - 5, 5, self.size - 5 - bracket_size,
-                         fill=bracket_color, width=2)
-        # Bottom-right
-        self.create_line(self.size - 5, self.size - 5,
-                         self.size - 5 - bracket_size, self.size - 5,
-                         fill=bracket_color, width=2)
-        self.create_line(self.size - 5, self.size - 5,
-                         self.size - 5, self.size - 5 - bracket_size,
-                         fill=bracket_color, width=2)
-
-    def _draw_circuit_lines(self):
-        cx, cy = self.center_x, self.center_y
-        offset = self.circuit_offset
-
-        # Horizontal circuit lines
         for i in range(-2, 3):
             y = cy + i * 15
-            x_start = cx - self.size * 0.45
-            x_end = cx + self.size * 0.45
+            for x1, x2 in [(cx-self.size*0.45, cx-self.size*0.45+20),
+                           (cx+self.size*0.45-20, cx+self.size*0.45)]:
+                do_ = (self.circ_off * 3) % 20
+                c = COLORS['green'] if i%2 == 0 else COLORS['blue']
+                self.create_line(x1+do_, y, x2, y, fill=c, width=1, dash=(3, 7))
 
-            # Only draw outside shield area
-            segments = [
-                (x_start, x_start + 20),
-                (x_end - 20, x_end)
-            ]
-            for x1, x2 in segments:
-                if x2 > x_start and x1 < x_end:
-                    dash_offset = (offset * 3) % 20
-                    color = COLORS['green'] if i % 2 == 0 else COLORS['blue']
-                    self.create_line(x1 + dash_offset, y, x2, y,
-                                     fill=color, width=1, dash=(3, 7))
+        for nx, ny in [(cx-60, cy-40), (cx+60, cy-40),
+                       (cx-60, cy+40), (cx+60, cy+40)]:
+            nr = 2 + self.glow
+            self.create_oval(nx-nr, ny-nr, nx+nr, ny+nr, fill=COLORS['cyan_glow'], outline='')
 
-        # Small circuit nodes
-        node_positions = [
-            (cx - 60, cy - 40), (cx + 60, cy - 40),
-            (cx - 60, cy + 40), (cx + 60, cy + 40),
-            (cx - 40, cy - 60), (cx + 40, cy - 60),
-        ]
-        for nx, ny in node_positions:
-            nr = 2 + self.glow_intensity
-            self.create_oval(nx - nr, ny - nr, nx + nr, ny + nr,
-                             fill=COLORS['cyan_glow'], outline='')
-
-    def _blend_color(self, c1, c2, t):
+    def _blend(self, c1, c2, t):
         t = max(0, min(1, t))
         r1, g1, b1 = int(c1[1:3], 16), int(c1[3:5], 16), int(c1[5:7], 16)
         r2, g2, b2 = int(c2[1:3], 16), int(c2[3:5], 16), int(c2[5:7], 16)
-        r = int(r1 + (r2 - r1) * t)
-        g = int(g1 + (g2 - g1) * t)
-        b = int(b1 + (b2 - b1) * t)
+        r = int(r1 + (r2-r1)*t)
+        g = int(g1 + (g2-g1)*t)
+        b = int(b1 + (b2-b1)*t)
         return f'#{r:02x}{g:02x}{b:02x}'
 
     def stop(self):
@@ -265,7 +253,7 @@ class AnimatedLogo(tk.Canvas):
 class CyberSuitePro:
     def __init__(self, root):
         self.root = root
-        self.root.title(f"{APP_NAME} v{APP_VERSION}")
+        self.root.title(f"{APP_NAME} v{APP_VERSION} ({PLATFORM['name']})")
         self.root.geometry("1200x700")
         self.root.configure(bg=COLORS['bg_dark'])
 
@@ -277,8 +265,7 @@ class CyberSuitePro:
         self.main_frame = ttk.Frame(root, padding="5")
         self.main_frame.pack(fill=tk.BOTH, expand=True)
 
-        self.status_bar = ttk.Label(root, text="Ready",
-                                    relief=tk.SUNKEN, anchor=tk.W)
+        self.status_bar = ttk.Label(root, text="Ready", relief=tk.SUNKEN, anchor=tk.W)
         self.status_bar.pack(side=tk.BOTTOM, fill=tk.X)
 
         self.notebook = ttk.Notebook(self.main_frame)
@@ -289,33 +276,27 @@ class CyberSuitePro:
         self.current_sandbox = None
         self.animated_logo = None
 
-        os.makedirs(SANDBOX_BASE, exist_ok=True)
-
         self.create_log_tab()
         self.create_script_tab()
         self.create_execution_tab()
         self.create_process_tab()
         self.create_dashboard_tab()
-
         self.set_theme()
 
     def set_theme(self):
         style = ttk.Style()
         style.theme_use('clam')
-
         bg = COLORS['bg_dark']
         fg = COLORS['text']
-        accent = COLORS['green_light']
-        card = COLORS['bg_card']
 
         style.configure('TNotebook', background=bg, borderwidth=0)
-        style.configure('TNotebook.Tab', background=card, foreground=fg,
-                        padding=[14, 7], font=('Segoe UI', 10, 'bold'))
+        style.configure('TNotebook.Tab', background=COLORS['bg_card'],
+                        foreground=fg, padding=[14, 7],
+                        font=('Segoe UI', 10, 'bold'))
         style.map('TNotebook.Tab',
                   background=[('selected', COLORS['green_dark']),
                              ('active', COLORS['bg_hover'])],
                   foreground=[('selected', COLORS['green_glow'])])
-
         style.configure('TFrame', background=bg)
         style.configure('TLabel', background=bg, foreground=fg,
                         font=('Segoe UI', 10))
@@ -325,49 +306,41 @@ class CyberSuitePro:
         style.configure('Subtitle.TLabel', background=bg,
                         foreground=COLORS['text_dim'],
                         font=('Segoe UI', 10))
-
         style.configure('TButton', background=COLORS['bg_hover'],
-                        foreground=fg, font=('Segoe UI', 10),
-                        padding=[10, 5])
+                        foreground=fg, font=('Segoe UI', 10), padding=[10, 5])
         style.map('TButton',
                   background=[('active', COLORS['green_dark']),
                              ('pressed', COLORS['bg_card'])],
                   foreground=[('active', COLORS['green_glow'])])
-
         style.configure('Green.TButton', background=COLORS['green_dark'],
                         foreground=COLORS['green_light'],
                         font=('Segoe UI', 10, 'bold'))
         style.map('Green.TButton',
                   background=[('active', COLORS['green'])],
                   foreground=[('active', COLORS['green_glow'])])
-
         style.configure('Red.TButton', background=COLORS['red_dark'],
                         foreground=COLORS['red_light'],
                         font=('Segoe UI', 10, 'bold'))
         style.map('Red.TButton',
                   background=[('active', COLORS['red'])],
                   foreground=[('active', COLORS['red_glow'])])
-
         style.configure('Blue.TButton', background=COLORS['blue_dark'],
                         foreground=COLORS['blue_light'],
                         font=('Segoe UI', 10, 'bold'))
         style.map('Blue.TButton',
                   background=[('active', COLORS['blue'])],
                   foreground=[('active', COLORS['blue_glow'])])
-
         style.configure('Cyan.TButton', background=COLORS['bg_hover'],
                         foreground=COLORS['cyan'],
                         font=('Segoe UI', 10, 'bold'))
         style.map('Cyan.TButton',
                   background=[('active', COLORS['green_dark'])],
                   foreground=[('active', COLORS['cyan_glow'])])
-
         style.configure('TLabelframe', background=bg,
                         foreground=COLORS['text_dim'])
         style.configure('TLabelframe.Label', background=bg,
-                        foreground=accent,
+                        foreground=COLORS['green_light'],
                         font=('Segoe UI', 10, 'bold'))
-
         style.configure('Treeview', background=COLORS['bg_card'],
                         foreground=fg, fieldbackground=COLORS['bg_card'],
                         font=('Courier', 9), rowheight=25)
@@ -377,17 +350,27 @@ class CyberSuitePro:
                   background=[('selected', COLORS['green_dark'])],
                   foreground=[('selected', COLORS['green_glow'])])
 
-        style.configure('Status.TLabel', background=COLORS['bg_card'],
-                        foreground=COLORS['text_dim'],
-                        font=('Segoe UI', 9))
-
     def update_status(self, text, color=None):
-        self.status_bar.config(text=text,
-                               background=COLORS['bg_card'],
+        self.status_bar.config(text=text, background=COLORS['bg_card'],
                                foreground=color or COLORS['text_dim'])
         self.root.update_idletasks()
 
-    # ==================== LOG MANAGEMENT TAB ====================
+    def _run_cmd(self, cmd, timeout=30):
+        """Run command cross-platform."""
+        try:
+            if SYSTEM == "Windows" and isinstance(cmd, list):
+                r = subprocess.run(cmd, capture_output=True, text=True,
+                                  timeout=timeout, shell=True)
+            else:
+                r = subprocess.run(cmd, capture_output=True, text=True,
+                                  timeout=timeout)
+            return r
+        except subprocess.TimeoutExpired:
+            return None
+        except Exception:
+            return None
+
+    # ==================== LOG MANAGEMENT ====================
 
     def create_log_tab(self):
         tab = ttk.Frame(self.notebook)
@@ -397,23 +380,15 @@ class CyberSuitePro:
         left_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=5)
 
         self.log_listbox = tk.Listbox(left_frame, bg=COLORS['bg_card'],
-                                      fg=COLORS['text'],
-                                      selectmode=tk.SINGLE, height=15,
-                                      font=('Courier', 10), relief='flat',
-                                      highlightthickness=1,
+                                      fg=COLORS['text'], selectmode=tk.SINGLE,
+                                      height=15, font=('Courier', 10),
+                                      relief='flat', highlightthickness=1,
                                       highlightcolor=COLORS['green_light'],
                                       selectbackground=COLORS['green_dark'],
                                       selectforeground=COLORS['green_glow'])
         self.log_listbox.pack(fill=tk.BOTH, expand=True, pady=5)
 
-        common_logs = [
-            '/var/log/auth.log', '/var/log/syslog', '/var/log/kern.log',
-            '/var/log/dpkg.log', '/var/log/apache2/access.log',
-            '/var/log/apache2/error.log', '/var/log/nginx/access.log',
-            '/var/log/nginx/error.log', '/var/log/mysql/mysql.log',
-            '/var/log/wtmp', '/var/log/btmp', '/var/log/faillog',
-        ]
-        for log in common_logs:
+        for log in PLATFORM['logs']:
             if os.path.exists(log):
                 self.log_listbox.insert(tk.END, log)
 
@@ -431,12 +406,11 @@ class CyberSuitePro:
         op_frame.pack(fill=tk.X, pady=5)
         ttk.Button(op_frame, text="View Log",
                    command=self.view_log).pack(side=tk.LEFT, padx=2)
-        ttk.Button(op_frame, text="Search Log",
+        ttk.Button(op_frame, text="Search",
                    command=self.search_log).pack(side=tk.LEFT, padx=2)
         ttk.Button(op_frame, text="Wipe Log",
                    style='Red.TButton',
                    command=self.wipe_log).pack(side=tk.LEFT, padx=2)
-
         self.monitor_btn = ttk.Button(op_frame, text="Start Monitoring",
                                       style='Green.TButton',
                                       command=self.toggle_monitoring)
@@ -445,18 +419,13 @@ class CyberSuitePro:
         self.log_display = scrolledtext.ScrolledText(
             right_frame, bg=COLORS['bg_dark'], fg=COLORS['text'],
             insertbackground=COLORS['green_glow'], wrap=tk.WORD, height=20,
-            font=('Courier', 10), relief='flat', padx=10, pady=10
-        )
+            font=('Courier', 10), relief='flat', padx=10, pady=10)
         self.log_display.pack(fill=tk.BOTH, expand=True, pady=5)
-
-        self.log_display.tag_config('highlight',
-                                   background=COLORS['red'],
+        self.log_display.tag_config('highlight', background=COLORS['red'],
                                    foreground=COLORS['text_bright'])
-        self.log_display.tag_config('success',
-                                   background=COLORS['green'],
+        self.log_display.tag_config('success', background=COLORS['green'],
                                    foreground=COLORS['text_bright'])
-        self.log_display.tag_config('warning',
-                                   background=COLORS['yellow'],
+        self.log_display.tag_config('warning', background=COLORS['yellow'],
                                    foreground=COLORS['bg_dark'])
 
         search_frame = ttk.Frame(right_frame)
@@ -464,8 +433,7 @@ class CyberSuitePro:
         ttk.Label(search_frame, text="Search:").pack(side=tk.LEFT, padx=2)
         self.search_entry = tk.Entry(search_frame, width=30,
                                      font=('Courier', 10),
-                                     bg=COLORS['bg_card'],
-                                     fg=COLORS['text'],
+                                     bg=COLORS['bg_card'], fg=COLORS['text'],
                                      insertbackground=COLORS['green_light'])
         self.search_entry.pack(side=tk.LEFT, padx=2)
         self.search_entry.bind('<Return>', lambda e: self.search_log())
@@ -479,123 +447,109 @@ class CyberSuitePro:
         file_path = filedialog.askopenfilename(title="Select Log File")
         if file_path:
             self.log_listbox.insert(tk.END, file_path)
-            self.update_status(f"Added log: {file_path}")
+            self.update_status(f"Added: {file_path}")
 
     def refresh_logs(self):
         self.log_listbox.delete(0, tk.END)
-        common_logs = ['/var/log/auth.log', '/var/log/syslog',
-                      '/var/log/kern.log', '/var/log/dpkg.log']
-        for log in common_logs:
+        for log in PLATFORM['logs']:
             if os.path.exists(log):
                 self.log_listbox.insert(tk.END, log)
         self.update_status("Logs refreshed")
 
-    def wipe_log(self):
-        selection = self.log_listbox.curselection()
-        if not selection:
-            messagebox.showwarning("No Selection", "Please select a log file")
-            return
-        log_path = self.log_listbox.get(selection[0])
-        if not messagebox.askyesno("Confirm Wipe",
-            f"Wipe {log_path}?\n\nThis is IRREVERSIBLE!"):
-            return
-        try:
-            with open(log_path, 'w') as f:
-                f.write('')
-            self.update_status(f"Wiped: {log_path}")
-            self.log_display.delete(1.0, tk.END)
-            self.log_display.insert(1.0,
-                f"Log wiped: {log_path}\nTimestamp: {datetime.now()}")
-        except PermissionError:
-            messagebox.showerror("Permission Denied",
-                f"Cannot wipe {log_path}.\nRun with: sudo cyber-suite")
-        except Exception as e:
-            messagebox.showerror("Error", f"Error: {str(e)}")
-
     def view_log(self):
-        selection = self.log_listbox.curselection()
-        if not selection:
-            messagebox.showwarning("No Selection", "Please select a log file")
+        sel = self.log_listbox.curselection()
+        if not sel:
+            messagebox.showwarning("No Selection", "Select a log file")
             return
-        log_path = self.log_listbox.get(selection[0])
+        log_path = self.log_listbox.get(sel[0])
         self.update_status(f"Loading {log_path}...")
         try:
-            with open(log_path, 'r') as f:
+            with open(log_path, 'r', errors='replace') as f:
                 content = f.read()
                 self.log_display.delete(1.0, tk.END)
                 self.log_display.insert(1.0, content)
-                lines = content.count('\n')
-                self.update_status(f"Loaded: {log_path} ({lines} lines)")
+                self.update_status(f"Loaded: {log_path} ({content.count(chr(10))} lines)")
         except PermissionError:
-            messagebox.showerror("Permission Denied",
-                f"Cannot read {log_path}.\n\nRun with: sudo cyber-suite")
+            msg = "Run with sudo/admin privileges." if SYSTEM != "Windows" else "Run as Administrator."
+            messagebox.showerror("Permission Denied", f"Cannot read {log_path}.\n{msg}")
         except FileNotFoundError:
-            messagebox.showerror("File Not Found", f"{log_path} does not exist.")
+            messagebox.showerror("Not Found", f"{log_path} does not exist")
         except Exception as e:
-            messagebox.showerror("Error", f"Error: {str(e)}")
+            messagebox.showerror("Error", str(e))
 
     def search_log(self):
-        search_term = self.search_entry.get()
-        if not search_term:
-            messagebox.showwarning("No Search Term", "Enter a search term")
+        term = self.search_entry.get()
+        if not term:
+            messagebox.showwarning("No Search", "Enter a search term")
             return
         content = self.log_display.get(1.0, tk.END)
         lines = content.split('\n')
-        matches = [(i+1, l) for i, l in enumerate(lines)
-                   if search_term.lower() in l.lower()]
+        matches = [(i+1, l) for i, l in enumerate(lines) if term.lower() in l.lower()]
         if matches:
             self.log_display.delete(1.0, tk.END)
             for ln, line in matches[:50]:
                 self.log_display.insert(tk.END, f"Line {ln}: {line}\n")
             self.update_status(f"Found {len(matches)} matches")
         else:
-            messagebox.showinfo("No Matches", f"No matches for '{search_term}'")
+            messagebox.showinfo("No Matches", f"No matches for '{term}'")
+
+    def wipe_log(self):
+        sel = self.log_listbox.curselection()
+        if not sel:
+            messagebox.showwarning("No Selection", "Select a log file")
+            return
+        log_path = self.log_listbox.get(sel[0])
+        if not messagebox.askyesno("Confirm", f"Wipe {log_path}?"):
+            return
+        try:
+            with open(log_path, 'w') as f:
+                f.write('')
+            self.update_status(f"Wiped: {log_path}")
+            self.log_display.delete(1.0, tk.END)
+            self.log_display.insert(1.0, f"Wiped: {log_path}\n{datetime.now()}")
+        except PermissionError:
+            msg = "Run with sudo." if SYSTEM != "Windows" else "Run as Administrator."
+            messagebox.showerror("Permission Denied", msg)
+        except Exception as e:
+            messagebox.showerror("Error", str(e))
 
     def toggle_monitoring(self):
         if self.monitoring:
             self.monitoring = False
-            self.monitor_btn.config(text="Start Monitoring",
-                                    style='Green.TButton')
+            self.monitor_btn.config(text="Start Monitoring", style='Green.TButton')
             self.update_status("Monitoring stopped")
         else:
-            selection = self.log_listbox.curselection()
-            if not selection:
+            sel = self.log_listbox.curselection()
+            if not sel:
                 messagebox.showwarning("No Selection", "Select a log file")
                 return
-            log_path = self.log_listbox.get(selection[0])
+            log_path = self.log_listbox.get(sel[0])
             self.monitoring = True
-            self.monitor_btn.config(text="Stop Monitoring",
-                                    style='Red.TButton')
-            self.update_status(f"Monitoring {log_path}...")
+            self.monitor_btn.config(text="Stop Monitoring", style='Red.TButton')
 
             def monitor():
                 try:
-                    with open(log_path, 'r') as f:
+                    with open(log_path, 'r', errors='replace') as f:
                         f.seek(0, 2)
                         while self.monitoring:
                             line = f.readline()
                             if line:
                                 self.log_display.insert(tk.END, line)
                                 self.log_display.see(tk.END)
-                                for pat in ['failed', 'error', 'invalid',
-                                           'attack', 'refused']:
-                                    if pat in line.lower():
+                                for p in ['failed', 'error', 'invalid', 'attack']:
+                                    if p in line.lower():
                                         self.log_display.tag_add(
                                             'highlight', "end-2l lineend", tk.END)
                                         break
                                 self.log_display.update()
                             time.sleep(0.1)
-                except PermissionError:
-                    self.root.after(0, lambda: messagebox.showerror(
-                        "Permission Denied",
-                        "Cannot monitor log.\nRun with: sudo cyber-suite"))
                 except Exception as e:
-                    self.root.after(0, lambda: self.update_status(
-                        f"Monitor error: {str(e)}"))
+                    self.root.after(0, lambda: self.update_status(f"Error: {str(e)}"))
 
             threading.Thread(target=monitor, daemon=True).start()
+            self.update_status(f"Monitoring {log_path}...")
 
-    # ==================== SCRIPT ANALYSIS TAB ====================
+    # ==================== SCRIPT ANALYSIS ====================
 
     def create_script_tab(self):
         tab = ttk.Frame(self.notebook)
@@ -604,80 +558,70 @@ class CyberSuitePro:
         left_frame = ttk.LabelFrame(tab, text="Script Source", padding=10)
         left_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=5)
 
-        select_frame = ttk.Frame(left_frame)
-        select_frame.pack(fill=tk.X, pady=5)
+        sf = ttk.Frame(left_frame)
+        sf.pack(fill=tk.X, pady=5)
         self.script_path_var = tk.StringVar(value="No script selected")
-        ttk.Label(select_frame, textvariable=self.script_path_var,
-                  font=('Courier', 9),
+        ttk.Label(sf, textvariable=self.script_path_var, font=('Courier', 9),
                   foreground=COLORS['yellow']).pack(side=tk.LEFT, padx=5)
-        ttk.Button(select_frame, text="Select Script",
+        ttk.Button(sf, text="Select Script",
                    command=self.select_script).pack(side=tk.RIGHT, padx=2)
 
         self.script_display = scrolledtext.ScrolledText(
             left_frame, bg=COLORS['bg_dark'], fg=COLORS['text'],
             insertbackground=COLORS['green_light'], wrap=tk.WORD, height=18,
-            font=('Courier', 10), relief='flat', padx=10, pady=10
-        )
+            font=('Courier', 10), relief='flat', padx=10, pady=10)
         self.script_display.pack(fill=tk.BOTH, expand=True, pady=5)
 
         right_frame = ttk.LabelFrame(tab, text="Analysis Results", padding=10)
         right_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=5)
 
-        btn_frame = ttk.Frame(right_frame)
-        btn_frame.pack(fill=tk.X, pady=5)
-        ttk.Button(btn_frame, text="Security Scan",
-                   style='Red.TButton',
+        bf = ttk.Frame(right_frame)
+        bf.pack(fill=tk.X, pady=5)
+        ttk.Button(bf, text="Security Scan", style='Red.TButton',
                    command=self.security_scan).pack(side=tk.LEFT, padx=2)
-        ttk.Button(btn_frame, text="ShellCheck",
-                   style='Blue.TButton',
+        ttk.Button(bf, text="ShellCheck", style='Blue.TButton',
                    command=self.run_shellcheck).pack(side=tk.LEFT, padx=2)
-        ttk.Button(btn_frame, text="Obfuscation",
-                   style='Cyan.TButton',
+        ttk.Button(bf, text="Obfuscation", style='Cyan.TButton',
                    command=self.check_obfuscation).pack(side=tk.LEFT, padx=2)
-        ttk.Button(btn_frame, text="Score",
-                   style='Green.TButton',
+        ttk.Button(bf, text="Score", style='Green.TButton',
                    command=self.score_script).pack(side=tk.LEFT, padx=2)
-        ttk.Button(btn_frame, text="Full Report",
+        ttk.Button(bf, text="Full Report",
                    command=self.full_analysis).pack(side=tk.LEFT, padx=2)
 
         self.analysis_display = scrolledtext.ScrolledText(
             right_frame, bg=COLORS['bg_dark'], fg=COLORS['text'],
             insertbackground=COLORS['green_light'], wrap=tk.WORD, height=18,
-            font=('Courier', 10), relief='flat', padx=10, pady=10
-        )
+            font=('Courier', 10), relief='flat', padx=10, pady=10)
         self.analysis_display.pack(fill=tk.BOTH, expand=True, pady=5)
-
         self.analysis_display.tag_config('danger', foreground=COLORS['red_glow'])
         self.analysis_display.tag_config('warning', foreground=COLORS['yellow'])
         self.analysis_display.tag_config('success', foreground=COLORS['green_glow'])
         self.analysis_display.tag_config('info', foreground=COLORS['blue_glow'])
 
     def select_script(self):
-        file_path = filedialog.askopenfilename(
-            title="Select Script",
-            filetypes=[("Script files", "*.sh *.py *.pl *.rb"),
-                       ("All files", "*.*")])
-        if file_path:
-            self.script_path = file_path
-            self.script_path_var.set(os.path.basename(file_path))
+        ft = [("Script files", "*.sh *.py *.pl *.rb *.bat *.ps1"), ("All files", "*.*")]
+        fp = filedialog.askopenfilename(title="Select Script", filetypes=ft)
+        if fp:
+            self.script_path = fp
+            self.script_path_var.set(os.path.basename(fp))
             try:
-                with open(file_path, 'r') as f:
+                with open(fp, 'r', errors='replace') as f:
                     self.script_display.delete(1.0, tk.END)
                     self.script_display.insert(1.0, f.read())
-                    self.update_status(f"Loaded: {file_path}")
+                    self.update_status(f"Loaded: {fp}")
             except Exception as e:
-                messagebox.showerror("Error", f"Cannot read: {str(e)}")
+                messagebox.showerror("Error", str(e))
 
     def security_scan(self):
         if not self.script_path:
             messagebox.showwarning("No Script", "Select a script first")
             return
-        self.update_status("Running security scan...")
+        self.update_status("Scanning...")
         self.analysis_display.delete(1.0, tk.END)
         self.analysis_display.insert(tk.END, "SECURITY SCAN\n", 'info')
-        self.analysis_display.insert(tk.END, "=" * 40 + "\n\n")
+        self.analysis_display.insert(tk.END, "="*40 + "\n\n")
         try:
-            with open(self.script_path, 'r') as f:
+            with open(self.script_path, 'r', errors='replace') as f:
                 content = f.read()
         except Exception as e:
             self.analysis_display.insert(tk.END, f"Error: {str(e)}\n", 'danger')
@@ -686,18 +630,18 @@ class CyberSuitePro:
         patterns = {
             'rm -rf /': ('CRITICAL: rm -rf /', 'danger'),
             'rm -rf *': ('HIGH: rm -rf *', 'danger'),
-            'dd if=': ('CRITICAL: dd (disk destroyer)', 'danger'),
-            ':(){ :|:& };:': ('CRITICAL: Fork bomb!', 'danger'),
-            'mkfs': ('HIGH: mkfs (format disk)', 'danger'),
-            'shred': ('MEDIUM: shred', 'warning'),
-            'bash -i >& /dev/tcp/': ('CRITICAL: Reverse shell!', 'danger'),
-            'nc -e': ('CRITICAL: Netcat reverse shell!', 'danger'),
-            '/dev/tcp/': ('HIGH: TCP connection', 'warning'),
+            'dd if=': ('CRITICAL: dd', 'danger'),
+            ':(){ :|:& };:': ('CRITICAL: Fork bomb', 'danger'),
+            'mkfs': ('HIGH: mkfs', 'danger'),
+            'bash -i >& /dev/tcp/': ('CRITICAL: Reverse shell', 'danger'),
+            'nc -e': ('CRITICAL: Netcat shell', 'danger'),
             'curl.*|.*sh': ('HIGH: Pipe curl to shell', 'danger'),
-            'wget.*|.*sh': ('HIGH: Pipe wget to shell', 'danger'),
-            'sudo': ('INFO: sudo usage', 'info'),
-            'chmod 777': ('WARNING: World-writable', 'warning'),
+            'sudo': ('INFO: sudo', 'info'),
+            'chmod 777': ('WARNING: chmod 777', 'warning'),
             'eval': ('WARNING: eval()', 'warning'),
+            'Format-Volume': ('CRITICAL: Windows format', 'danger'),
+            'Remove-Item -Recurse': ('HIGH: Recursive delete', 'danger'),
+            'del /s /q': ('HIGH: Silent delete', 'danger'),
         }
         found = 0
         for pat, (msg, lvl) in patterns.items():
@@ -705,17 +649,15 @@ class CyberSuitePro:
                 self.analysis_display.insert(tk.END, f"  [{lvl.upper()}] {msg}\n", lvl)
                 found += 1
 
-        net = ['curl', 'wget', 'nc', 'ssh', 'telnet', 'scp']
-        net_found = [p for p in net if p in content]
-        if net_found:
-            self.analysis_display.insert(tk.END,
-                f"\n  Network: {', '.join(net_found)}\n", 'info')
+        net = ['curl', 'wget', 'nc', 'ssh', 'Invoke-WebRequest', 'DownloadFile']
+        nf = [p for p in net if p in content]
+        if nf:
+            self.analysis_display.insert(tk.END, f"\n  Network: {', '.join(nf)}\n", 'info')
 
         self.analysis_display.insert(tk.END, f"\n{'='*40}\n")
-        self.analysis_display.insert(tk.END,
-            f"Found {found} issues\n",
-            'danger' if found > 3 else ('warning' if found > 0 else 'success'))
-        self.update_status("Security scan complete")
+        c = 'danger' if found > 3 else ('warning' if found > 0 else 'success')
+        self.analysis_display.insert(tk.END, f"Found {found} issues\n", c)
+        self.update_status("Scan complete")
 
     def run_shellcheck(self):
         if not self.script_path:
@@ -724,22 +666,19 @@ class CyberSuitePro:
         self.update_status("Running ShellCheck...")
         self.analysis_display.delete(1.0, tk.END)
         self.analysis_display.insert(tk.END, "SHELLCHECK\n", 'info')
-        self.analysis_display.insert(tk.END, "=" * 40 + "\n\n")
+        self.analysis_display.insert(tk.END, "="*40 + "\n\n")
         try:
-            r = subprocess.run(['shellcheck', '-f', 'gcc', self.script_path],
-                              capture_output=True, text=True, timeout=30)
-            if r.stdout:
+            r = self._run_cmd(['shellcheck', '-f', 'gcc', self.script_path])
+            if r and r.stdout:
                 self.analysis_display.insert(tk.END, r.stdout)
-            if r.returncode == 0:
-                self.analysis_display.insert(tk.END, "No issues found!\n", 'success')
-        except FileNotFoundError:
-            self.analysis_display.insert(tk.END,
-                "Install: sudo apt install shellcheck\n", 'warning')
-        except subprocess.TimeoutExpired:
-            self.analysis_display.insert(tk.END, "Timed out\n", 'warning')
+            if r and r.returncode == 0:
+                self.analysis_display.insert(tk.END, "No issues!\n", 'success')
+            elif not r:
+                self.analysis_display.insert(tk.END,
+                    "ShellCheck not available on this platform\n", 'warning')
         except Exception as e:
             self.analysis_display.insert(tk.END, f"Error: {str(e)}\n", 'danger')
-        self.update_status("ShellCheck complete")
+        self.update_status("ShellCheck done")
 
     def check_obfuscation(self):
         if not self.script_path:
@@ -747,22 +686,19 @@ class CyberSuitePro:
             return
         self.update_status("Checking obfuscation...")
         self.analysis_display.delete(1.0, tk.END)
-        self.analysis_display.insert(tk.END, "OBFUSCATION CHECK\n", 'info')
-        self.analysis_display.insert(tk.END, "=" * 40 + "\n\n")
+        self.analysis_display.insert(tk.END, "OBFUSCATION\n", 'info')
+        self.analysis_display.insert(tk.END, "="*40 + "\n\n")
         try:
-            with open(self.script_path, 'r') as f:
+            with open(self.script_path, 'r', errors='replace') as f:
                 content = f.read()
         except Exception as e:
             self.analysis_display.insert(tk.END, f"Error: {str(e)}\n", 'danger')
             return
 
-        obs = {
-            'base64': ('Base64 encoding', 'warning'),
-            'eval': ('eval()', 'danger'),
-            'exec': ('exec()', 'warning'),
-            'openssl enc': ('OpenSSL encryption', 'warning'),
-            'compress': ('Compression', 'info'),
-        }
+        obs = {'base64': ('Base64', 'warning'), 'eval': ('eval()', 'danger'),
+               'exec': ('exec()', 'warning'), 'openssl enc': ('OpenSSL', 'warning'),
+               'FromBase64String': ('Base64 (PS)', 'warning'),
+               '[Convert]::FromBase64': ('Base64 (C#)', 'warning')}
         found = 0
         for pat, (msg, lvl) in obs.items():
             if pat in content:
@@ -770,18 +706,18 @@ class CyberSuitePro:
                 found += 1
         if found == 0:
             self.analysis_display.insert(tk.END, "No obfuscation detected\n", 'success')
-        self.update_status("Obfuscation check complete")
+        self.update_status("Obfuscation check done")
 
     def score_script(self):
         if not self.script_path:
             messagebox.showwarning("No Script", "Select a script first")
             return
-        self.update_status("Calculating score...")
+        self.update_status("Scoring...")
         self.analysis_display.delete(1.0, tk.END)
         self.analysis_display.insert(tk.END, "SECURITY SCORE\n", 'info')
-        self.analysis_display.insert(tk.END, "=" * 40 + "\n\n")
+        self.analysis_display.insert(tk.END, "="*40 + "\n\n")
         try:
-            with open(self.script_path, 'r') as f:
+            with open(self.script_path, 'r', errors='replace') as f:
                 content = f.read()
         except Exception as e:
             self.analysis_display.insert(tk.END, f"Error: {str(e)}\n", 'danger')
@@ -789,15 +725,16 @@ class CyberSuitePro:
 
         score = 100
         issues = []
-        for p in ['rm -rf /', 'rm -rf *', 'dd if=', ':(){ :|:& };:', 'mkfs', 'shred']:
+        for p in ['rm -rf /', 'dd if=', ':(){ :|:& };:', 'mkfs',
+                  'Format-Volume', 'del /s /q']:
             if p in content:
                 score -= 20
                 issues.append(('danger', f"CRITICAL: {p}"))
         for p in ['bash -i >& /dev/tcp/', 'nc -e', '/dev/tcp/']:
             if p in content:
                 score -= 25
-                issues.append(('danger', f"Reverse shell: {p}"))
-        for p in ['base64', 'eval', 'openssl enc']:
+                issues.append(('danger', f"Shell: {p}"))
+        for p in ['base64', 'eval', 'openssl enc', 'FromBase64String']:
             if p in content:
                 score -= 10
                 issues.append(('warning', f"Obfuscation: {p}"))
@@ -807,21 +744,21 @@ class CyberSuitePro:
         for lvl, issue in issues:
             self.analysis_display.insert(tk.END, f"  - {issue}\n", lvl)
         if not issues:
-            self.analysis_display.insert(tk.END, "No issues found!\n\n", 'success')
+            self.analysis_display.insert(tk.END, "No issues!\n\n", 'success')
 
         if score >= 80:
             self.analysis_display.insert(tk.END, "RISK: LOW\n", 'success')
         elif score >= 50:
             self.analysis_display.insert(tk.END, "RISK: MEDIUM\n", 'warning')
         else:
-            self.analysis_display.insert(tk.END, "RISK: HIGH - DO NOT RUN!\n", 'danger')
+            self.analysis_display.insert(tk.END, "RISK: HIGH!\n", 'danger')
         self.update_status(f"Score: {score}/100")
 
     def full_analysis(self):
         if not self.script_path:
             messagebox.showwarning("No Script", "Select a script first")
             return
-        self.update_status("Running full analysis...")
+        self.update_status("Full analysis...")
         self.analysis_display.delete(1.0, tk.END)
         for name, func in [("Security Scan", self.security_scan),
                            ("ShellCheck", self.run_shellcheck),
@@ -832,150 +769,138 @@ class CyberSuitePro:
             self.analysis_display.insert(tk.END, f"{'='*40}\n\n")
             func()
             self.root.update_idletasks()
-        self.update_status("Full analysis complete")
+        self.update_status("Full analysis done")
 
-    # ==================== EXECUTION TAB ====================
+    # ==================== EXECUTION ====================
 
     def create_execution_tab(self):
         tab = ttk.Frame(self.notebook)
         self.notebook.add(tab, text="  Safe Execution  ")
+        mf = ttk.Frame(tab)
+        mf.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
 
-        main_frame = ttk.Frame(tab)
-        main_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        tf = ttk.Frame(mf)
+        tf.pack(fill=tk.X, pady=5)
+        ttk.Label(tf, text="Script:").pack(side=tk.LEFT, padx=5)
+        self.exec_entry = tk.Entry(tf, width=50, font=('Courier', 10),
+                                   bg=COLORS['bg_card'], fg=COLORS['text'],
+                                   insertbackground=COLORS['green_light'])
+        self.exec_entry.pack(side=tk.LEFT, padx=5, fill=tk.X, expand=True)
+        ttk.Button(tf, text="Browse", command=self.browse_script).pack(side=tk.LEFT, padx=2)
 
-        top_frame = ttk.Frame(main_frame)
-        top_frame.pack(fill=tk.X, pady=5)
-        ttk.Label(top_frame, text="Script:").pack(side=tk.LEFT, padx=5)
-        self.exec_script_entry = tk.Entry(top_frame, width=50,
-                                          font=('Courier', 10),
-                                          bg=COLORS['bg_card'],
-                                          fg=COLORS['text'],
-                                          insertbackground=COLORS['green_light'])
-        self.exec_script_entry.pack(side=tk.LEFT, padx=5, fill=tk.X, expand=True)
-        ttk.Button(top_frame, text="Browse",
-                   command=self.browse_script).pack(side=tk.LEFT, padx=2)
-
-        opts_frame = ttk.LabelFrame(main_frame, text="Execution Options", padding=10)
-        opts_frame.pack(fill=tk.X, pady=10)
+        of = ttk.LabelFrame(mf, text="Options", padding=10)
+        of.pack(fill=tk.X, pady=10)
         self.sandbox_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(opts_frame, text="Sandbox Mode",
-                        variable=self.sandbox_var).pack(side=tk.LEFT, padx=10)
+        ttk.Checkbutton(of, text="Sandbox", variable=self.sandbox_var).pack(side=tk.LEFT, padx=10)
         self.limit_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(opts_frame, text="Time Limit (30s)",
-                        variable=self.limit_var).pack(side=tk.LEFT, padx=10)
-        self.verbose_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(opts_frame, text="Verbose",
-                        variable=self.verbose_var).pack(side=tk.LEFT, padx=10)
+        ttk.Checkbutton(of, text="Timeout (30s)", variable=self.limit_var).pack(side=tk.LEFT, padx=10)
 
-        exec_btn_frame = ttk.Frame(main_frame)
-        exec_btn_frame.pack(fill=tk.X, pady=10)
-        ttk.Button(exec_btn_frame, text="Pre-Analyze",
-                   style='Cyan.TButton',
+        ef = ttk.Frame(mf)
+        ef.pack(fill=tk.X, pady=10)
+        ttk.Button(ef, text="Pre-Analyze", style='Cyan.TButton',
                    command=self.pre_analyze).pack(side=tk.LEFT, padx=5)
-        ttk.Button(exec_btn_frame, text="Run in Sandbox",
-                   style='Green.TButton',
+        ttk.Button(ef, text="Run Sandbox", style='Green.TButton',
                    command=self.run_sandbox).pack(side=tk.LEFT, padx=5)
-        ttk.Button(exec_btn_frame, text="Run Real",
-                   style='Red.TButton',
+        ttk.Button(ef, text="Run Real", style='Red.TButton',
                    command=self.run_real).pack(side=tk.LEFT, padx=5)
-        ttk.Button(exec_btn_frame, text="Clean Sandbox",
-                   command=self.clean_sandbox).pack(side=tk.RIGHT, padx=5)
+        ttk.Button(ef, text="Clean", command=self.clean_sandbox).pack(side=tk.RIGHT, padx=5)
 
-        output_frame = ttk.LabelFrame(main_frame, text="Execution Output", padding=10)
-        output_frame.pack(fill=tk.BOTH, expand=True, pady=10)
+        of2 = ttk.LabelFrame(mf, text="Output", padding=10)
+        of2.pack(fill=tk.BOTH, expand=True, pady=10)
         self.exec_output = scrolledtext.ScrolledText(
-            output_frame, bg=COLORS['bg_dark'], fg=COLORS['text'],
+            of2, bg=COLORS['bg_dark'], fg=COLORS['text'],
             insertbackground=COLORS['green_light'], wrap=tk.WORD, height=15,
-            font=('Courier', 10), relief='flat', padx=10, pady=10
-        )
+            font=('Courier', 10), relief='flat', padx=10, pady=10)
         self.exec_output.pack(fill=tk.BOTH, expand=True)
 
     def browse_script(self):
-        file_path = filedialog.askopenfilename(
-            title="Select Script",
-            filetypes=[("Script files", "*.sh *.py *.pl *.rb"),
-                       ("All files", "*.*")])
-        if file_path:
-            self.exec_script_entry.delete(0, tk.END)
-            self.exec_script_entry.insert(0, file_path)
-            self.script_path = file_path
+        ft = [("Scripts", "*.sh *.py *.pl *.rb *.bat *.ps1"), ("All", "*.*")]
+        fp = filedialog.askopenfilename(title="Select Script", filetypes=ft)
+        if fp:
+            self.exec_entry.delete(0, tk.END)
+            self.exec_entry.insert(0, fp)
+            self.script_path = fp
 
     def pre_analyze(self):
-        script_path = self.exec_script_entry.get()
-        if not script_path or not os.path.exists(script_path):
+        sp = self.exec_entry.get()
+        if not sp or not os.path.exists(sp):
             messagebox.showwarning("No Script", "Select a valid script")
             return
-        self.update_status("Pre-analyzing...")
+        self.update_status("Analyzing...")
         self.exec_output.delete(1.0, tk.END)
         self.exec_output.insert(tk.END, "PRE-ANALYSIS\n", 'info')
-        self.exec_output.insert(tk.END, "=" * 40 + "\n\n")
+        self.exec_output.insert(tk.END, "="*40 + "\n\n")
         try:
-            st = os.stat(script_path)
-            self.exec_output.insert(tk.END, f"File: {script_path}\n")
+            st = os.stat(sp)
+            self.exec_output.insert(tk.END, f"File: {sp}\n")
             self.exec_output.insert(tk.END, f"Size: {st.st_size:,} bytes\n")
-            self.exec_output.insert(tk.END, f"Perms: {oct(st.st_mode)[-3:]}\n")
-            self.exec_output.insert(tk.END,
-                f"Modified: {datetime.fromtimestamp(st.st_mtime)}\n\n")
+            self.exec_output.insert(tk.END, f"Modified: {datetime.fromtimestamp(st.st_mtime)}\n\n")
         except Exception as e:
             self.exec_output.insert(tk.END, f"Error: {str(e)}\n", 'danger')
             return
 
         try:
-            with open(script_path, 'r') as f:
+            with open(sp, 'r', errors='replace') as f:
                 content = f.read()
         except Exception as e:
             self.exec_output.insert(tk.END, f"Error: {str(e)}\n", 'danger')
             return
 
         danger = {'sudo': 'Privilege escalation', 'rm -rf': 'Recursive delete',
-                  'dd if=': 'Disk ops', 'mkfs': 'Format', 'chmod 777': 'World-writable'}
+                  'dd if=': 'Disk ops', 'chmod 777': 'World-writable',
+                  'Format-Volume': 'Windows format', 'del /s': 'Silent delete'}
         found = [f"  - {d}: {p}" for p, d in danger.items() if p in content]
         if found:
-            self.exec_output.insert(tk.END, "DANGEROUS PATTERNS:\n", 'danger')
+            self.exec_output.insert(tk.END, "DANGEROUS:\n", 'danger')
             self.exec_output.insert(tk.END, "\n".join(found) + "\n\n", 'warning')
         else:
             self.exec_output.insert(tk.END, "No dangerous patterns\n\n", 'success')
-        self.update_status("Pre-analysis complete")
+        self.update_status("Pre-analysis done")
 
     def run_sandbox(self):
-        script_path = self.exec_script_entry.get()
-        if not script_path or not os.path.exists(script_path):
+        sp = self.exec_entry.get()
+        if not sp or not os.path.exists(sp):
             messagebox.showwarning("No Script", "Select a valid script")
             return
         self.update_status("Setting up sandbox...")
         self.exec_output.delete(1.0, tk.END)
         self.exec_output.insert(tk.END, "SANDBOX EXECUTION\n", 'info')
-        self.exec_output.insert(tk.END, "=" * 40 + "\n\n")
+        self.exec_output.insert(tk.END, "="*40 + "\n\n")
         try:
             sandbox_dir = tempfile.mkdtemp(prefix="cybersuite_", dir=SANDBOX_BASE)
             self.current_sandbox = sandbox_dir
-        except PermissionError:
-            messagebox.showerror("Permission Denied",
-                "Cannot create sandbox.\nRun with: sudo cyber-suite")
-            return
         except Exception as e:
-            messagebox.showerror("Error", f"Cannot create sandbox: {str(e)}")
+            messagebox.showerror("Error", f"Sandbox: {str(e)}")
             return
 
-        script_name = os.path.basename(script_path)
-        sandbox_script = os.path.join(sandbox_dir, script_name)
+        sn = os.path.basename(sp)
+        ss = os.path.join(sandbox_dir, sn)
         try:
-            shutil.copy2(script_path, sandbox_script)
-            os.chmod(sandbox_script, 0o755)
+            shutil.copy2(sp, ss)
+            if SYSTEM != "Windows":
+                os.chmod(ss, 0o755)
         except Exception as e:
             self.exec_output.insert(tk.END, f"Copy error: {str(e)}\n", 'danger')
             return
 
         self.exec_output.insert(tk.END, f"Sandbox: {sandbox_dir}\n")
-        self.exec_output.insert(tk.END, f"Script: {sandbox_script}\n\n")
+        self.exec_output.insert(tk.END, f"Script: {ss}\n\n")
         try:
             timeout = 30 if self.limit_var.get() else None
-            ext = os.path.splitext(script_path)[1].lower()
-            cmd = ['python3', sandbox_script] if ext == '.py' else ['bash', sandbox_script]
+            ext = os.path.splitext(sp)[1].lower()
+            if ext == '.py':
+                cmd = ['python3', ss]
+            elif ext == '.ps1':
+                cmd = ['powershell', '-ExecutionPolicy', 'Bypass', '-File', ss]
+            elif ext == '.bat':
+                cmd = ['cmd', '/c', ss]
+            else:
+                cmd = [PLATFORM['shell'], ss]
+
             self.exec_output.insert(tk.END, f"Running: {' '.join(cmd)}\n")
-            self.exec_output.insert(tk.END, "-" * 40 + "\n")
+            self.exec_output.insert(tk.END, "-"*40 + "\n")
             self.exec_output.update()
-            self.update_status("Executing in sandbox...")
+            self.update_status("Executing...")
             r = subprocess.run(cmd, capture_output=True, text=True,
                               timeout=timeout, cwd=sandbox_dir)
             self.exec_output.insert(tk.END, r.stdout)
@@ -988,26 +913,31 @@ class CyberSuitePro:
             self.exec_output.insert(tk.END, "\nTIMEOUT!\n", 'danger')
         except Exception as e:
             self.exec_output.insert(tk.END, f"\nError: {str(e)}\n", 'danger')
-        self.update_status("Sandbox execution complete")
+        self.update_status("Sandbox done")
 
     def run_real(self):
-        script_path = self.exec_script_entry.get()
-        if not script_path or not os.path.exists(script_path):
+        sp = self.exec_entry.get()
+        if not sp or not os.path.exists(sp):
             messagebox.showwarning("No Script", "Select a valid script")
             return
-        if not messagebox.askyesno("WARNING",
-            "Run script with REAL system access?\n\nThis could DAMAGE your system!"):
+        if not messagebox.askyesno("WARNING", "Run with REAL system access?\nThis could DAMAGE your system!"):
             return
-        if not messagebox.askyesno("Final Confirmation",
-            "LAST chance to cancel.\nContinue?"):
+        if not messagebox.askyesno("Confirm", "LAST chance. Continue?"):
             return
-        self.update_status("Running (REAL MODE)...")
+        self.update_status("Running (REAL)...")
         self.exec_output.delete(1.0, tk.END)
         self.exec_output.insert(tk.END, "REAL EXECUTION\n", 'danger')
-        self.exec_output.insert(tk.END, "=" * 40 + "\n\n")
+        self.exec_output.insert(tk.END, "="*40 + "\n\n")
         try:
-            ext = os.path.splitext(script_path)[1].lower()
-            cmd = ['python3', script_path] if ext == '.py' else ['bash', script_path]
+            ext = os.path.splitext(sp)[1].lower()
+            if ext == '.py':
+                cmd = ['python3', sp]
+            elif ext == '.ps1':
+                cmd = ['powershell', '-ExecutionPolicy', 'Bypass', '-File', sp]
+            elif ext == '.bat':
+                cmd = ['cmd', '/c', sp]
+            else:
+                cmd = [PLATFORM['shell'], sp]
             r = subprocess.run(cmd, capture_output=True, text=True)
             self.exec_output.insert(tk.END, r.stdout)
             if r.stderr:
@@ -1016,7 +946,7 @@ class CyberSuitePro:
             self.exec_output.insert(tk.END, f"\nExit: {r.returncode}\n", c)
         except Exception as e:
             self.exec_output.insert(tk.END, f"\nError: {str(e)}\n", 'danger')
-        self.update_status("Real execution complete")
+        self.update_status("Real execution done")
 
     def clean_sandbox(self):
         if self.current_sandbox and os.path.exists(self.current_sandbox):
@@ -1025,332 +955,324 @@ class CyberSuitePro:
                 self.current_sandbox = None
                 self.update_status("Sandbox cleaned")
             except Exception as e:
-                messagebox.showerror("Error", f"Cannot clean: {str(e)}")
+                messagebox.showerror("Error", str(e))
         else:
-            self.update_status("No sandbox to clean")
+            self.update_status("No sandbox")
 
-    # ==================== PROCESS MANAGEMENT TAB ====================
+    # ==================== PROCESS MANAGEMENT ====================
 
     def create_process_tab(self):
         tab = ttk.Frame(self.notebook)
-        self.notebook.add(tab, text="  Process Management  ")
+        self.notebook.add(tab, text="  Processes  ")
+        mf = ttk.Frame(tab)
+        mf.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
 
-        main_frame = ttk.Frame(tab)
-        main_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
-
-        ctrl_frame = ttk.Frame(main_frame)
-        ctrl_frame.pack(fill=tk.X, pady=5)
-        ttk.Button(ctrl_frame, text="Refresh",
-                   command=self.refresh_processes).pack(side=tk.LEFT, padx=5)
-        ttk.Button(ctrl_frame, text="Find Suspicious",
-                   style='Red.TButton',
+        cf = ttk.Frame(mf)
+        cf.pack(fill=tk.X, pady=5)
+        ttk.Button(cf, text="Refresh", command=self.refresh_processes).pack(side=tk.LEFT, padx=5)
+        ttk.Button(cf, text="Suspicious", style='Red.TButton',
                    command=self.find_suspicious).pack(side=tk.LEFT, padx=5)
-        ttk.Button(ctrl_frame, text="Kill Process",
-                   style='Red.TButton',
+        ttk.Button(cf, text="Kill", style='Red.TButton',
                    command=self.kill_process).pack(side=tk.LEFT, padx=5)
-        ttk.Button(ctrl_frame, text="Show Network",
-                   style='Blue.TButton',
+        ttk.Button(cf, text="Network", style='Blue.TButton',
                    command=self.show_network).pack(side=tk.LEFT, padx=5)
 
-        process_frame = ttk.LabelFrame(main_frame, text="Running Processes", padding=10)
-        process_frame.pack(fill=tk.BOTH, expand=True, pady=5)
-        columns = ('PID', 'User', 'CPU%', 'MEM%', 'Command')
-        self.process_tree = ttk.Treeview(process_frame, columns=columns,
-                                         show='headings', height=15)
-        for col in columns:
-            self.process_tree.heading(col, text=col)
-            self.process_tree.column(col, width=100)
-        scrollbar = ttk.Scrollbar(process_frame, orient=tk.VERTICAL,
-                                  command=self.process_tree.yview)
-        self.process_tree.configure(yscrollcommand=scrollbar.set)
-        self.process_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        pf = ttk.LabelFrame(mf, text="Processes", padding=10)
+        pf.pack(fill=tk.BOTH, expand=True, pady=5)
+        cols = ('PID', 'User', 'CPU%', 'MEM%', 'Command')
+        self.ptree = ttk.Treeview(pf, columns=cols, show='headings', height=15)
+        for c in cols:
+            self.ptree.heading(c, text=c)
+            self.ptree.column(c, width=100)
+        sb = ttk.Scrollbar(pf, orient=tk.VERTICAL, command=self.ptree.yview)
+        self.ptree.configure(yscrollcommand=sb.set)
+        self.ptree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
 
-        detail_frame = ttk.LabelFrame(main_frame, text="Process Details", padding=10)
-        detail_frame.pack(fill=tk.X, pady=5)
-        self.detail_display = scrolledtext.ScrolledText(
-            detail_frame, bg=COLORS['bg_dark'], fg=COLORS['text'],
+        df = ttk.LabelFrame(mf, text="Details", padding=10)
+        df.pack(fill=tk.X, pady=5)
+        self.detail = scrolledtext.ScrolledText(
+            df, bg=COLORS['bg_dark'], fg=COLORS['text'],
             insertbackground=COLORS['green_light'], wrap=tk.WORD, height=8,
-            font=('Courier', 10), relief='flat', padx=10, pady=10
-        )
-        self.detail_display.pack(fill=tk.X, expand=True)
-        self.process_tree.bind('<<TreeviewSelect>>', self.show_process_details)
+            font=('Courier', 10), relief='flat', padx=10, pady=10)
+        self.detail.pack(fill=tk.X, expand=True)
+        self.ptree.bind('<<TreeviewSelect>>', self.show_process_details)
         self.refresh_processes()
 
     def refresh_processes(self):
         self.update_status("Loading processes...")
-        for item in self.process_tree.get_children():
-            self.process_tree.delete(item)
+        for item in self.ptree.get_children():
+            self.ptree.delete(item)
         try:
-            r = subprocess.run(['ps', 'aux', '--no-headers'],
-                              capture_output=True, text=True)
-            count = 0
-            for line in r.stdout.split('\n'):
-                if line.strip():
-                    parts = line.split(None, 10)
-                    if len(parts) >= 11:
-                        self.process_tree.insert('', 'end', values=(
-                            parts[1], parts[0], parts[2], parts[3], parts[10]))
-                        count += 1
-            self.update_status(f"Loaded {count} processes")
+            if SYSTEM == "Windows":
+                r = self._run_cmd(['tasklist', '/FO', 'CSV'])
+                if r and r.stdout:
+                    lines = r.stdout.strip().split('\n')[1:]
+                    for line in lines:
+                        parts = line.strip().split('","')
+                        if len(parts) >= 5:
+                            self.ptree.insert('', 'end', values=(
+                                parts[1].strip('"'), parts[0].strip('"'),
+                                '', '', parts[-1].strip('"')[:60]))
+            else:
+                r = self._run_cmd(PLATFORM['process_cmd'])
+                if r and r.stdout:
+                    for line in r.stdout.split('\n')[:60]:
+                        if line.strip():
+                            parts = line.split(None, 10)
+                            if len(parts) >= 11:
+                                self.ptree.insert('', 'end', values=(
+                                    parts[1], parts[0], parts[2],
+                                    parts[3], parts[10]))
+            self.update_status(f"Loaded {len(self.ptree.get_children())} processes")
         except Exception as e:
             self.update_status(f"Error: {str(e)}")
 
     def show_process_details(self, event):
-        sel = self.process_tree.selection()
+        sel = self.ptree.selection()
         if not sel:
             return
-        vals = self.process_tree.item(sel[0])['values']
+        vals = self.ptree.item(sel[0])['values']
         if not vals:
             return
         pid = str(vals[0])
-        self.detail_display.delete(1.0, tk.END)
-        self.detail_display.insert(tk.END, f"PID {pid}\n", 'info')
-        self.detail_display.insert(tk.END, "=" * 40 + "\n\n")
+        self.detail.delete(1.0, tk.END)
+        self.detail.insert(tk.END, f"PID {pid}\n", 'info')
+        self.detail.insert(tk.END, "="*40 + "\n\n")
         try:
-            r = subprocess.run(['ps', '-p', pid, '-o', 'pid,ppid,user,%cpu,%mem,cmd'],
-                              capture_output=True, text=True)
-            self.detail_display.insert(tk.END, r.stdout + "\n")
-            r = subprocess.run(['lsof', '-p', pid], capture_output=True, text=True)
-            self.detail_display.insert(tk.END,
-                "Files:\n" + '\n'.join(r.stdout.split('\n')[:5]) + "\n")
-            r = subprocess.run(['lsof', '-i', '-P', '-n', '-p', pid],
-                              capture_output=True, text=True)
-            if r.stdout.strip():
-                self.detail_display.insert(tk.END, "Network:\n" + r.stdout, 'info')
+            if SYSTEM == "Windows":
+                r = self._run_cmd(['tasklist', '/FI', f'PID eq {pid}', '/FO', 'LIST'])
+                if r:
+                    self.detail.insert(tk.END, r.stdout)
+            else:
+                r = self._run_cmd(['ps', '-p', pid, '-o', 'pid,ppid,user,%cpu,%mem,cmd'])
+                if r:
+                    self.detail.insert(tk.END, r.stdout + "\n")
+                if PLATFORM['lsof_pid']:
+                    r = self._run_cmd(PLATFORM['lsof_pid'](pid))
+                    if r and r.stdout:
+                        self.detail.insert(tk.END,
+                            "Files:\n" + '\n'.join(r.stdout.split('\n')[:5]) + "\n")
         except PermissionError:
-            self.detail_display.insert(tk.END, "Need sudo\n", 'danger')
+            self.detail.insert(tk.END, "Need elevated privileges\n", 'danger')
         except Exception as e:
-            self.detail_display.insert(tk.END, f"Error: {str(e)}\n", 'danger')
+            self.detail.insert(tk.END, f"Error: {str(e)}\n", 'danger')
 
     def find_suspicious(self):
-        self.update_status("Scanning suspicious processes...")
-        self.detail_display.delete(1.0, tk.END)
-        self.detail_display.insert(tk.END, "SUSPICIOUS PROCESSES\n", 'info')
-        self.detail_display.insert(tk.END, "=" * 40 + "\n\n")
+        self.update_status("Scanning...")
+        self.detail.delete(1.0, tk.END)
+        self.detail.insert(tk.END, "SUSPICIOUS\n", 'info')
+        self.detail.insert(tk.END, "="*40 + "\n\n")
         try:
-            r = subprocess.run(
-                'ps aux | grep -E "/tmp|/dev/shm" | grep -v grep',
-                shell=True, capture_output=True, text=True)
-            if r.stdout.strip():
-                self.detail_display.insert(tk.END,
-                    "Processes from /tmp:\n", 'warning')
-                self.detail_display.insert(tk.END, r.stdout[:500], 'warning')
+            if SYSTEM == "Windows":
+                r = self._run_cmd(['tasklist', '/FI', 'STATUS eq RUNNING', '/FO', 'CSV'])
+                if r:
+                    self.detail.insert(tk.END, r.stdout[:800])
             else:
-                self.detail_display.insert(tk.END,
-                    "No suspicious processes found\n", 'success')
-            r = subprocess.run('ps aux --sort=-%mem | head -5',
-                              shell=True, capture_output=True, text=True)
-            self.detail_display.insert(tk.END, "\nTop memory:\n" + r.stdout)
+                r = self._run_cmd('ps aux | grep -E "/tmp|/dev/shm" | grep -v grep',
+                                  shell=True)
+                if r and r.stdout.strip():
+                    self.detail.insert(tk.END, "From /tmp:\n", 'warning')
+                    self.detail.insert(tk.END, r.stdout[:500], 'warning')
+                else:
+                    self.detail.insert(tk.END, "No suspicious found\n", 'success')
         except Exception as e:
-            self.detail_display.insert(tk.END, f"Error: {str(e)}\n", 'danger')
-        self.update_status("Scan complete")
+            self.detail.insert(tk.END, f"Error: {str(e)}\n", 'danger')
+        self.update_status("Scan done")
 
     def kill_process(self):
-        sel = self.process_tree.selection()
+        sel = self.ptree.selection()
         if not sel:
             messagebox.showwarning("No Selection", "Select a process")
             return
-        vals = self.process_tree.item(sel[0])['values']
+        vals = self.ptree.item(sel[0])['values']
         if not vals:
             return
         pid = str(vals[0])
         if not messagebox.askyesno("Kill", f"Kill PID {pid}?"):
             return
         try:
-            subprocess.run(['kill', '-9', pid], check=True)
-            messagebox.showinfo("Success", f"Killed PID {pid}")
-            self.refresh_processes()
-        except PermissionError:
-            messagebox.showerror("Permission Denied",
-                f"Cannot kill PID {pid}.\nRun with: sudo cyber-suite")
-        except ProcessLookupError:
-            messagebox.showerror("Error", f"PID {pid} no longer exists")
+            cmd = PLATFORM['kill_cmd'](pid)
+            self._run_cmd(cmd)
+            messagebox.showinfo("Done", f"Killed PID {pid}")
             self.refresh_processes()
         except Exception as e:
             messagebox.showerror("Error", str(e))
 
     def show_network(self):
         self.update_status("Loading network...")
-        self.detail_display.delete(1.0, tk.END)
-        self.detail_display.insert(tk.END, "NETWORK\n", 'info')
-        self.detail_display.insert(tk.END, "=" * 40 + "\n\n")
+        self.detail.delete(1.0, tk.END)
+        self.detail.insert(tk.END, "NETWORK\n", 'info')
+        self.detail.insert(tk.END, "="*40 + "\n\n")
         try:
-            r = subprocess.run(['ss', '-tulpn'], capture_output=True, text=True)
-            self.detail_display.insert(tk.END, "Listening:\n" + r.stdout + "\n")
-            r = subprocess.run(['ss', '-tupn'], capture_output=True, text=True)
-            self.detail_display.insert(tk.END,
-                f"Established:\n" + '\n'.join(r.stdout.split('\n')[:15]))
-        except PermissionError:
-            self.detail_display.insert(tk.END, "Need sudo\n", 'danger')
+            r = self._run_cmd(PLATFORM['network_cmd'])
+            if r and r.stdout:
+                self.detail.insert(tk.END, r.stdout[:1500])
         except Exception as e:
-            self.detail_display.insert(tk.END, f"Error: {str(e)}\n", 'danger')
+            self.detail.insert(tk.END, f"Error: {str(e)}\n", 'danger')
         self.update_status("Network displayed")
 
-    # ==================== DASHBOARD TAB ====================
+    # ==================== DASHBOARD ====================
 
     def create_dashboard_tab(self):
         tab = ttk.Frame(self.notebook)
         self.notebook.add(tab, text="  Dashboard  ")
+        mf = ttk.Frame(tab)
+        mf.pack(fill=tk.BOTH, expand=True, padx=20, pady=10)
 
-        main_frame = ttk.Frame(tab)
-        main_frame.pack(fill=tk.BOTH, expand=True, padx=20, pady=10)
-
-        # Logo and title section
-        header_frame = ttk.Frame(main_frame)
-        header_frame.pack(fill=tk.X, pady=(0, 10))
-
-        self.animated_logo = AnimatedLogo(header_frame, size=150)
+        hf = ttk.Frame(mf)
+        hf.pack(fill=tk.X, pady=(0, 10))
+        self.animated_logo = AnimatedLogo(hf, size=150)
         self.animated_logo.pack(side=tk.LEFT, padx=(0, 20))
-
-        title_frame = ttk.Frame(header_frame)
-        title_frame.pack(side=tk.LEFT, fill=tk.Y, anchor='w')
-
-        ttk.Label(title_frame, text=APP_NAME,
-                  style='Title.TLabel').pack(anchor='w')
-        ttk.Label(title_frame, text=f"v{APP_VERSION} | Sifuna Codex",
+        tf = ttk.Frame(hf)
+        tf.pack(side=tk.LEFT, fill=tk.Y, anchor='w')
+        ttk.Label(tf, text=APP_NAME, style='Title.TLabel').pack(anchor='w')
+        ttk.Label(tf, text=f"v{APP_VERSION} | {PLATFORM['name']} | {APP_AUTHOR}",
                   style='Subtitle.TLabel').pack(anchor='w')
-        ttk.Label(title_frame, text="Advanced Security Toolkit",
+        ttk.Label(tf, text="Advanced Security Toolkit",
                   style='Subtitle.TLabel').pack(anchor='w')
 
-        sys_info = ttk.LabelFrame(main_frame, text="System Info", padding=10)
-        sys_info.pack(fill=tk.X, pady=5)
-        uname = os.uname()
+        si = ttk.LabelFrame(mf, text="System", padding=10)
+        si.pack(fill=tk.X, pady=5)
+        uname = os.uname() if SYSTEM != "Windows" else None
         try:
             user = os.getlogin()
         except Exception:
-            user = os.environ.get('USER', 'unknown')
-        root_status = 'Yes' if os.geteuid() == 0 else 'No'
-        root_color = COLORS['green_glow'] if os.geteuid() == 0 else COLORS['red_light']
+            user = os.environ.get('USER', os.environ.get('USERNAME', 'unknown'))
 
-        info_frame = ttk.Frame(sys_info)
-        info_frame.pack(fill=tk.X)
-        sys_text = (f"  Host: {uname.nodename}  |  "
-                   f"OS: {uname.sysname} {uname.release}  |  "
-                   f"Arch: {uname.machine}  |  "
-                   f"User: {user}  |  "
-                   f"Root: {root_status}  |  "
-                   f"Date: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
-        ttk.Label(info_frame, text=sys_text, font=('Courier', 9)).pack(anchor='w')
+        if SYSTEM == "Windows":
+            sys_text = f"  OS: Windows {platform.release()} | User: {user} | Date: {datetime.now():%Y-%m-%d %H:%M}"
+        elif uname:
+            sys_text = f"  Host: {uname.nodename} | OS: {uname.sysname} {uname.release} | User: {user} | Date: {datetime.now():%Y-%m-%d %H:%M}"
+        else:
+            sys_text = f"  OS: {SYSTEM} | User: {user} | Date: {datetime.now():%Y-%m-%d %H:%M}"
+        ttk.Label(si, text=sys_text, font=('Courier', 9)).pack(anchor='w')
 
-        quick_frame = ttk.LabelFrame(main_frame, text="Quick Actions", padding=10)
-        quick_frame.pack(fill=tk.X, pady=5)
-        quick_btn_frame = ttk.Frame(quick_frame)
-        quick_btn_frame.pack(fill=tk.X)
-        ttk.Button(quick_btn_frame, text="Wipe All Logs",
-                   style='Red.TButton',
+        qf = ttk.LabelFrame(mf, text="Quick Actions", padding=10)
+        qf.pack(fill=tk.X, pady=5)
+        qb = ttk.Frame(qf)
+        qb.pack(fill=tk.X)
+        ttk.Button(qb, text="Wipe Logs", style='Red.TButton',
                    command=self.quick_wipe_logs).pack(side=tk.LEFT, padx=5)
-        ttk.Button(quick_btn_frame, text="Security Audit",
-                   style='Green.TButton',
+        ttk.Button(qb, text="Audit", style='Green.TButton',
                    command=self.run_audit).pack(side=tk.LEFT, padx=5)
-        ttk.Button(quick_btn_frame, text="Find SUID",
-                   style='Blue.TButton',
+        ttk.Button(qb, text="SUID/Perms", style='Blue.TButton',
                    command=self.find_suid).pack(side=tk.LEFT, padx=5)
-        ttk.Button(quick_btn_frame, text="System Check",
-                   style='Cyan.TButton',
+        ttk.Button(qb, text="Tools", style='Cyan.TButton',
                    command=self.check_system).pack(side=tk.LEFT, padx=5)
 
-        self.dashboard_output = scrolledtext.ScrolledText(
-            main_frame, bg=COLORS['bg_dark'], fg=COLORS['text'],
+        self.dash_out = scrolledtext.ScrolledText(
+            mf, bg=COLORS['bg_dark'], fg=COLORS['text'],
             insertbackground=COLORS['green_light'], wrap=tk.WORD, height=8,
-            font=('Courier', 10), relief='flat', padx=10, pady=10
-        )
-        self.dashboard_output.pack(fill=tk.BOTH, expand=True, pady=5)
-
-        self.dashboard_output.tag_config('danger', foreground=COLORS['red_glow'])
-        self.dashboard_output.tag_config('warning', foreground=COLORS['yellow'])
-        self.dashboard_output.tag_config('success', foreground=COLORS['green_glow'])
-        self.dashboard_output.tag_config('info', foreground=COLORS['blue_glow'])
+            font=('Courier', 10), relief='flat', padx=10, pady=10)
+        self.dash_out.pack(fill=tk.BOTH, expand=True, pady=5)
+        self.dash_out.tag_config('danger', foreground=COLORS['red_glow'])
+        self.dash_out.tag_config('warning', foreground=COLORS['yellow'])
+        self.dash_out.tag_config('success', foreground=COLORS['green_glow'])
+        self.dash_out.tag_config('info', foreground=COLORS['blue_glow'])
 
     def quick_wipe_logs(self):
-        if not messagebox.askyesno("DANGEROUS",
-            "Wipe ALL system logs?\n\nThis is irreversible!"):
+        if not messagebox.askyesno("Confirm", "Wipe ALL logs?"):
             return
-        self.update_status("Wiping logs...")
-        self.dashboard_output.delete(1.0, tk.END)
-        self.dashboard_output.insert(tk.END, "WIPING LOGS\n", 'danger')
-        self.dashboard_output.insert(tk.END, "=" * 40 + "\n\n")
-        for log in ['/var/log/auth.log', '/var/log/syslog',
-                    '/var/log/kern.log', '/var/log/dpkg.log']:
+        self.update_status("Wiping...")
+        self.dash_out.delete(1.0, tk.END)
+        self.dash_out.insert(tk.END, "WIPING LOGS\n", 'danger')
+        self.dash_out.insert(tk.END, "="*40 + "\n\n")
+        for log in PLATFORM['logs']:
             if os.path.exists(log):
                 try:
                     with open(log, 'w') as f:
                         f.write('')
-                    self.dashboard_output.insert(tk.END,
-                        f"Wiped: {log}\n", 'success')
+                    self.dash_out.insert(tk.END, f"Wiped: {log}\n", 'success')
                 except PermissionError:
-                    self.dashboard_output.insert(tk.END,
-                        f"Permission denied: {log}\n", 'danger')
+                    self.dash_out.insert(tk.END, f"Permission denied: {log}\n", 'danger')
                 except Exception:
-                    self.dashboard_output.insert(tk.END,
-                        f"Failed: {log}\n", 'warning')
+                    self.dash_out.insert(tk.END, f"Failed: {log}\n", 'warning')
         self.update_status("Logs wiped")
 
     def run_audit(self):
-        self.update_status("Running audit...")
-        self.dashboard_output.delete(1.0, tk.END)
-        self.dashboard_output.insert(tk.END, "SECURITY AUDIT\n", 'info')
-        self.dashboard_output.insert(tk.END, "=" * 40 + "\n\n")
+        self.update_status("Auditing...")
+        self.dash_out.delete(1.0, tk.END)
+        self.dash_out.insert(tk.END, "SECURITY AUDIT\n", 'info')
+        self.dash_out.insert(tk.END, "="*40 + "\n\n")
         try:
-            r = subprocess.run(['find', '/', '-perm', '-4000', '-type', 'f'],
-                              capture_output=True, text=True, timeout=10)
-            files = [f for f in r.stdout.split('\n') if f.strip()][:10]
-            self.dashboard_output.insert(tk.END,
-                f"SUID Files ({len(files)} shown):\n", 'info')
-            for f in files:
-                self.dashboard_output.insert(tk.END, f"  {f}\n")
-            self.dashboard_output.insert(tk.END, "\n")
+            if SYSTEM == "Windows":
+                r = self._run_cmd(['dir', 'C:\\', '/S', '/B'])
+                if r:
+                    self.dash_out.insert(tk.END, "Windows audit complete\n", 'info')
+            else:
+                r = self._run_cmd(['find', '/', '-perm', '-4000', '-type', 'f'],
+                                  timeout=10)
+                if r:
+                    files = [f for f in r.stdout.split('\n') if f.strip()][:10]
+                    self.dash_out.insert(tk.END,
+                        f"SUID Files ({len(files)} shown):\n", 'info')
+                    for f in files:
+                        self.dash_out.insert(tk.END, f"  {f}\n")
         except subprocess.TimeoutExpired:
-            self.dashboard_output.insert(tk.END, "SUID scan timed out\n", 'warning')
+            self.dash_out.insert(tk.END, "Scan timed out\n", 'warning')
         except Exception as e:
-            self.dashboard_output.insert(tk.END, f"Error: {str(e)}\n", 'danger')
-        self.dashboard_output.insert(tk.END, "Audit complete!\n", 'success')
-        self.update_status("Audit complete")
+            self.dash_out.insert(tk.END, f"Error: {str(e)}\n", 'danger')
+        self.dash_out.insert(tk.END, "\nAudit complete!\n", 'success')
+        self.update_status("Audit done")
 
     def find_suid(self):
-        self.update_status("Finding SUID files...")
-        self.dashboard_output.delete(1.0, tk.END)
-        self.dashboard_output.insert(tk.END, "SUID FILES\n", 'info')
-        self.dashboard_output.insert(tk.END, "=" * 40 + "\n\n")
+        self.update_status("Scanning...")
+        self.dash_out.delete(1.0, tk.END)
+        self.dash_out.insert(tk.END, "FILE PERMISSIONS\n", 'info')
+        self.dash_out.insert(tk.END, "="*40 + "\n\n")
         try:
-            r = subprocess.run(['find', '/', '-perm', '-4000', '-type', 'f', '-ls'],
-                              capture_output=True, text=True, timeout=15)
-            self.dashboard_output.insert(tk.END, r.stdout[:1500])
-            count = len([f for f in r.stdout.split('\n') if f.strip()])
-            self.dashboard_output.insert(tk.END, f"\nFound {count} files\n", 'info')
+            if SYSTEM == "Windows":
+                self.dash_out.insert(tk.END,
+                    "SUID check not available on Windows\n", 'warning')
+            else:
+                r = self._run_cmd(['find', '/', '-perm', '-4000', '-type', 'f', '-ls'],
+                                  timeout=15)
+                if r:
+                    self.dash_out.insert(tk.END, r.stdout[:1500])
+                    count = len([f for f in r.stdout.split('\n') if f.strip()])
+                    self.dash_out.insert(tk.END, f"\nFound {count}\n", 'info')
         except subprocess.TimeoutExpired:
-            self.dashboard_output.insert(tk.END, "Timed out\n", 'warning')
+            self.dash_out.insert(tk.END, "Timed out\n", 'warning')
         except Exception as e:
-            self.dashboard_output.insert(tk.END, f"Error: {str(e)}\n", 'danger')
-        self.update_status("SUID scan complete")
+            self.dash_out.insert(tk.END, f"Error: {str(e)}\n", 'danger')
+        self.update_status("Done")
 
     def check_system(self):
-        self.update_status("Checking system...")
-        self.dashboard_output.delete(1.0, tk.END)
-        self.dashboard_output.insert(tk.END, "SYSTEM TOOLS\n", 'info')
-        self.dashboard_output.insert(tk.END, "=" * 40 + "\n\n")
-        tools = [('shellcheck', 'ShellCheck'), ('nmap', 'Nmap'),
-                 ('nikto', 'Nikto'), ('sqlmap', 'SQLMap'),
-                 ('hydra', 'Hydra'), ('john', 'John'),
-                 ('hashcat', 'Hashcat'), ('metasploit', 'Metasploit')]
+        self.update_status("Checking tools...")
+        self.dash_out.delete(1.0, tk.END)
+        self.dash_out.insert(tk.END, f"TOOLS ({PLATFORM['name']})\n", 'info')
+        self.dash_out.insert(tk.END, "="*40 + "\n\n")
+
+        if SYSTEM == "Windows":
+            tools = [('python', 'Python'), ('pip', 'pip'), ('git', 'Git'),
+                     ('docker', 'Docker'), ('nmap', 'Nmap')]
+        elif SYSTEM == "Darwin":
+            tools = [('shellcheck', 'ShellCheck'), ('nmap', 'Nmap'),
+                     ('brew', 'Homebrew'), ('python3', 'Python3'),
+                     ('git', 'Git'), ('docker', 'Docker')]
+        else:
+            tools = [('shellcheck', 'ShellCheck'), ('nmap', 'Nmap'),
+                     ('nikto', 'Nikto'), ('sqlmap', 'SQLMap'),
+                     ('hydra', 'Hydra'), ('john', 'John'),
+                     ('hashcat', 'Hashcat'), ('metasploit', 'Metasploit')]
+
         for cmd, name in tools:
             try:
-                r = subprocess.run(['which', cmd], capture_output=True, text=True)
+                r = subprocess.run(['which' if SYSTEM != "Windows" else 'where', cmd],
+                                  capture_output=True, text=True)
                 if r.returncode == 0:
-                    self.dashboard_output.insert(tk.END,
-                        f"  [OK] {name}\n", 'success')
+                    self.dash_out.insert(tk.END, f"  [OK] {name}\n", 'success')
                 else:
-                    self.dashboard_output.insert(tk.END,
-                        f"  [--] {name}\n", 'warning')
+                    self.dash_out.insert(tk.END, f"  [--] {name}\n", 'warning')
             except Exception:
-                self.dashboard_output.insert(tk.END,
-                    f"  [--] {name}\n", 'warning')
-        self.update_status("System check complete")
+                self.dash_out.insert(tk.END, f"  [--] {name}\n", 'warning')
+        self.update_status("Tools checked")
 
 
 def main():
     root = tk.Tk()
-    app = CyberSuitePro(root)
+    CyberSuitePro(root)
     root.mainloop()
 
 

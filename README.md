@@ -1,6 +1,6 @@
 # Cyber Suite Pro
 
-**Advanced Security Toolkit for Kali Linux**
+**Advanced Security Toolkit for Linux, macOS, and Windows**
 
 ## Features
 
@@ -8,73 +8,79 @@
 - **Script Analysis** - Security Scan, ShellCheck, Obfuscation Check, Security Score
 - **Safe Execution** - Sandbox mode, Time limits, Real execution
 - **Process Management** - View, Kill, Detect Suspicious processes
-- **Dashboard** - Quick Actions, Security Audit, SUID scanner
+- **Dashboard** - Quick Actions, Security Audit, System Check
+- **Cross-Platform** - Works on Linux, macOS, Windows
 
 ## Installation
 
+### Linux (Kali/Ubuntu/Debian)
 ```bash
-git clone https://github.com/aasz253/Cyber-Suite-Pro
-cd cyber-suite-pro
-chmod +x install.sh
+git clone https://github.com/aasz253/Cyber-Suite-Pro.git
+cd Cyber-Suite-Pro
 sudo ./install.sh
-```
-
-## Usage
-
-```bash
-# Launch from terminal
 cyber-suite
-
-# Or find in Kali menu: System Tools > Cyber Suite Pro
 ```
+
+### macOS
+```bash
+git clone https://github.com/aasz253/Cyber-Suite-Pro.git
+cd Cyber-Suite-Pro
+python3 install.py
+cyber-suite
+```
+
+### Windows
+```bash
+git clone https://github.com/aasz253/Cyber-Suite-Pro.git
+cd Cyber-Suite-Pro
+python install.py
+# Run the .bat file created
+```
+
+### Run Directly (Any OS)
+```bash
+python3 src/cyber_suite.py
+```
+
+## Requirements
+
+- Python 3.7+
+- tkinter (usually included with Python)
+
+### Optional Tools
+- **Linux**: shellcheck, nmap, nikto, sqlmap, hydra
+- **macOS**: shellcheck, nmap (via Homebrew)
+- **Windows**: python, git, nmap
 
 ## Project Structure
 
 ```
-cyber-suite-pro/
+Cyber-Suite-Pro/
 ├── src/
 │   └── cyber_suite.py    # Main application
-├── assets/               # Icons and assets
-├── logs/                 # Log storage
-├── sandbox/              # Sandbox execution area
-├── scripts/              # User scripts
-├── install.sh            # Installer
+├── assets/               # Icons
+├── install.sh            # Linux installer
+├── install.py            # Cross-platform installer
+├── CONTRIBUTING.md       # Contribution guide
+├── SECURITY.md           # Security policy
 └── README.md
 ```
 
-## Features Overview
+## Platform Support
 
-### Log Management
-- View system logs (auth.log, syslog, kern.log, etc.)
-- Search logs for patterns
-- Wipe logs (attacker mode)
-- Monitor logs in real-time (defender mode)
-
-### Script Analysis
-- Security scan for dangerous patterns
-- ShellCheck integration
-- Obfuscation detection
-- Security scoring system
-
-### Safe Execution
-- Sandbox mode with isolated execution
-- Time-limited execution
-- Pre-execution analysis
-- Real execution mode (use with caution)
-
-### Process Management
-- View all running processes
-- Detect suspicious processes
-- Kill processes by PID
-- View network connections
-
-### Dashboard
-- System information display
-- Quick security audit
-- SUID file scanner
-- One-click log wiping
+| Feature | Linux | macOS | Windows |
+|---------|-------|-------|---------|
+| Log Management | Yes | Yes | Partial |
+| Script Analysis | Yes | Yes | Yes |
+| Safe Execution | Yes | Yes | Yes |
+| Process Management | Yes | Yes | Yes |
+| SUID Check | Yes | Yes | No |
+| Network Scan | ss | lsof | netstat |
 
 ## Author
 
-Cyber Journey - Security Development
-# Cyber-Suite-Pro
+Sifuna Codex (SC) - Security Developer
+
+## License
+
+Educational purposes only. Use responsibly.
