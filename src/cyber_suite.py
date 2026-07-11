@@ -30,8 +30,14 @@ class CyberSuitePro:
         self.main_frame = ttk.Frame(root, padding="10")
         self.main_frame.pack(fill=tk.BOTH, expand=True)
 
+        self.status_bar = ttk.Label(root, text="Ready", relief=tk.SUNKEN, anchor=tk.W)
+        self.status_bar.pack(side=tk.BOTTOM, fill=tk.X)
+
         self.notebook = ttk.Notebook(self.main_frame)
         self.notebook.pack(fill=tk.BOTH, expand=True)
+
+        self.monitoring = False
+        self.script_path = None
 
         self.create_log_tab()
         self.create_script_tab()
@@ -39,12 +45,7 @@ class CyberSuitePro:
         self.create_process_tab()
         self.create_dashboard_tab()
 
-        self.status_bar = ttk.Label(root, text="Ready", relief=tk.SUNKEN, anchor=tk.W)
-        self.status_bar.pack(side=tk.BOTTOM, fill=tk.X)
-
         self.set_theme()
-        self.monitoring = False
-        self.script_path = None
 
     def set_theme(self):
         style = ttk.Style()
