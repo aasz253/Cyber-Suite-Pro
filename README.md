@@ -13,7 +13,7 @@
 ## Installation
 
 ```bash
-git clone <your-repo-url>
+git clone https://github.com/aasz253/Cyber-Suite-Pro
 cd cyber-suite-pro
 chmod +x install.sh
 sudo ./install.sh
