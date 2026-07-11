@@ -462,11 +462,11 @@ class CyberSuitePro:
         search_frame = ttk.Frame(right_frame)
         search_frame.pack(fill=tk.X, pady=5)
         ttk.Label(search_frame, text="Search:").pack(side=tk.LEFT, padx=2)
-        self.search_entry = ttk.Entry(search_frame, width=30,
-                                      font=('Courier', 10),
-                                      bg=COLORS['bg_card'],
-                                      fg=COLORS['text'],
-                                      insertbackground=COLORS['green_light'])
+        self.search_entry = tk.Entry(search_frame, width=30,
+                                     font=('Courier', 10),
+                                     bg=COLORS['bg_card'],
+                                     fg=COLORS['text'],
+                                     insertbackground=COLORS['green_light'])
         self.search_entry.pack(side=tk.LEFT, padx=2)
         self.search_entry.bind('<Return>', lambda e: self.search_log())
         ttk.Button(search_frame, text="Find",
@@ -846,11 +846,11 @@ class CyberSuitePro:
         top_frame = ttk.Frame(main_frame)
         top_frame.pack(fill=tk.X, pady=5)
         ttk.Label(top_frame, text="Script:").pack(side=tk.LEFT, padx=5)
-        self.exec_script_entry = ttk.Entry(top_frame, width=50,
-                                           font=('Courier', 10),
-                                           bg=COLORS['bg_card'],
-                                           fg=COLORS['text'],
-                                           insertbackground=COLORS['green_light'])
+        self.exec_script_entry = tk.Entry(top_frame, width=50,
+                                          font=('Courier', 10),
+                                          bg=COLORS['bg_card'],
+                                          fg=COLORS['text'],
+                                          insertbackground=COLORS['green_light'])
         self.exec_script_entry.pack(side=tk.LEFT, padx=5, fill=tk.X, expand=True)
         ttk.Button(top_frame, text="Browse",
                    command=self.browse_script).pack(side=tk.LEFT, padx=2)
