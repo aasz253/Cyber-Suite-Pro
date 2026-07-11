@@ -490,6 +490,28 @@ class CyberSuitePro:
                 self.log_listbox.insert(tk.END, log)
         self.update_status("Logs refreshed")
 
+    def wipe_log(self):
+        selection = self.log_listbox.curselection()
+        if not selection:
+            messagebox.showwarning("No Selection", "Please select a log file")
+            return
+        log_path = self.log_listbox.get(selection[0])
+        if not messagebox.askyesno("Confirm Wipe",
+            f"Wipe {log_path}?\n\nThis is IRREVERSIBLE!"):
+            return
+        try:
+            with open(log_path, 'w') as f:
+                f.write('')
+            self.update_status(f"Wiped: {log_path}")
+            self.log_display.delete(1.0, tk.END)
+            self.log_display.insert(1.0,
+                f"Log wiped: {log_path}\nTimestamp: {datetime.now()}")
+        except PermissionError:
+            messagebox.showerror("Permission Denied",
+                f"Cannot wipe {log_path}.\nRun with: sudo cyber-suite")
+        except Exception as e:
+            messagebox.showerror("Error", f"Error: {str(e)}")
+
     def view_log(self):
         selection = self.log_listbox.curselection()
         if not selection:
