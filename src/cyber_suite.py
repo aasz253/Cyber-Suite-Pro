@@ -276,11 +276,11 @@ class CyberSuitePro:
         self.current_sandbox = None
         self.animated_logo = None
 
+        self.create_dashboard_tab()
         self.create_log_tab()
         self.create_script_tab()
         self.create_execution_tab()
         self.create_process_tab()
-        self.create_dashboard_tab()
         self.set_theme()
 
     def set_theme(self):
